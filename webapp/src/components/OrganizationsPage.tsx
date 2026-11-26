@@ -127,6 +127,8 @@ export default function OrganizationsPage(props: OrganizationsPageProps) {
   const [newCollectionName, setNewCollectionName] = useState('');
   const [inviteEmails, setInviteEmails] = useState('');
   const [inviteAccessAll, setInviteAccessAll] = useState(true);
+  // Family/parental control: the invitee can only add items to this org.
+  const [inviteRestrictPersonal, setInviteRestrictPersonal] = useState(false);
   const [inviteRole, setInviteRole] = useState<number>(ORG_ROLE.USER);
   const [inviteSubmitting, setInviteSubmitting] = useState(false);
   // Per-collection grants for invitees without "access all". Same row shape as
@@ -138,6 +140,7 @@ export default function OrganizationsPage(props: OrganizationsPageProps) {
   const [permissionsMember, setPermissionsMember] = useState<OrganizationMember | null>(null);
   const [permissionsRows, setPermissionsRows] = useState<PermissionRow[]>([]);
   const [permissionsAccessAll, setPermissionsAccessAll] = useState(false);
+  const [permissionsRestrictPersonal, setPermissionsRestrictPersonal] = useState(false);
   const [permissionsSubmitting, setPermissionsSubmitting] = useState(false);
   const [legacyOwnKeyOrgIds, setLegacyOwnKeyOrgIds] = useState<Record<string, boolean>>({});
   const [reencryptKeysDialogOpen, setReencryptKeysDialogOpen] = useState(false);
@@ -455,6 +458,7 @@ export default function OrganizationsPage(props: OrganizationsPageProps) {
         type: inviteRole,
         accessAll: inviteAccessAll,
         collections: collectionsPayload,
+        restrictPersonalItems: inviteRestrictPersonal,
       });
       setInviteResult(result);
       setInviteEmails('');
@@ -583,6 +587,7 @@ export default function OrganizationsPage(props: OrganizationsPageProps) {
       });
       setPermissionsRows(rows);
       setPermissionsAccessAll(!!member.accessAll);
+      setPermissionsRestrictPersonal(!!member.restrictPersonalItems);
       setPermissionsMember(member);
     } catch (err) {
       notify('error', err instanceof Error ? err.message : t('txt_organizations_member_update_failed'));
@@ -603,6 +608,7 @@ export default function OrganizationsPage(props: OrganizationsPageProps) {
       await updateOrganizationMember(authedFetch, selectedOrgId, permissionsMember.id, {
         accessAll: permissionsAccessAll,
         collections: collectionsPayload,
+        restrictPersonalItems: permissionsRestrictPersonal,
       });
       notify('success', t('txt_organizations_permissions_saved'));
       setPermissionsMember(null);
@@ -859,6 +865,18 @@ export default function OrganizationsPage(props: OrganizationsPageProps) {
                     />
                     {t('txt_organizations_invite_access_all')}
                   </label>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={inviteRestrictPersonal}
+                      disabled={inviteSubmitting}
+                      onChange={(event) => setInviteRestrictPersonal((event.target as HTMLInputElement).checked)}
+                    />
+                    {t('txt_organizations_restrict_personal')}
+                  </label>
+                  {inviteRestrictPersonal && (
+                    <p className="small-note">{t('txt_organizations_restrict_personal_hint')}</p>
+                  )}
                   {!inviteAccessAll && (
                     <div className="org-permissions-rows">
                       <p className="small-note">{t('txt_organizations_invite_collections_hint')}</p>
@@ -1005,6 +1023,11 @@ export default function OrganizationsPage(props: OrganizationsPageProps) {
                                 ? t('txt_organizations_access_all')
                                 : t('txt_organizations_access_per_collection')
                               : '-'}
+                            {member.restrictPersonalItems && (
+                              <span className="org-item-badge" title={t('txt_organizations_restrict_personal')}>
+                                {t('txt_organizations_restricted_badge')}
+                              </span>
+                            )}
                           </td>
                           <td>
                             {selectedIsOwner && canEditMemberPermissions(member.status) && (
@@ -1117,6 +1140,18 @@ export default function OrganizationsPage(props: OrganizationsPageProps) {
             <span className="org-permission-name">{t('txt_organizations_access_all')}</span>
           </label>
           <p className="small-note">{t('txt_organizations_access_all_note')}</p>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={permissionsRestrictPersonal}
+              disabled={permissionsSubmitting}
+              onChange={(event) => setPermissionsRestrictPersonal((event.target as HTMLInputElement).checked)}
+            />
+            {t('txt_organizations_restrict_personal')}
+          </label>
+          {permissionsRestrictPersonal && (
+            <p className="small-note">{t('txt_organizations_restrict_personal_hint')}</p>
+          )}
           {!permissionsAccessAll && (
             <>
               {permissionsRows.length === 0 && (
