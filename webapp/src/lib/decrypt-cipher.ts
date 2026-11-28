@@ -1,4 +1,4 @@
-import { base64ToBytes, decryptStr, decryptBw } from './crypto';
+import { base64ToBytes, decryptBw, decryptStr } from './crypto';
 import { looksLikeCipherString } from './app-support';
 import type { Cipher } from './types';
 import type { OrgKeyMap } from './vault-decrypt';
@@ -10,6 +10,7 @@ async function decryptCipherField(
   userEnc: Uint8Array,
   userMac: Uint8Array,
   canFallbackToUserKey: boolean,
+  onError?: () => void
 ): Promise<string> {
   if (!value || typeof value !== 'string') return '';
   try {
@@ -24,11 +25,42 @@ async function decryptCipherField(
       // Preserve the old raw fallback for fields that are genuinely unreadable.
     }
   }
-  return looksLikeCipherString(value) ? '' : value;
+  if (looksLikeCipherString(value)) {
+    onError?.();
+    return '';
+  }
+  return value;
+}
+
+async function decryptCipherObjectFields<T extends Record<string, unknown>>(
+  source: T | null | undefined,
+  fields: readonly string[],
+  itemEnc: Uint8Array,
+  itemMac: Uint8Array,
+  userEnc: Uint8Array,
+  userMac: Uint8Array,
+  canFallbackToUserKey: boolean,
+  onError?: () => void
+): Promise<T | null | undefined> {
+  if (!source || typeof source !== 'object') return source;
+  const next: Record<string, unknown> = { ...source };
+  for (const field of fields) {
+    const decKey = `dec${field.charAt(0).toUpperCase()}${field.slice(1)}`;
+    next[decKey] = await decryptCipherField(
+      source[field] as string | null | undefined,
+      itemEnc,
+      itemMac,
+      userEnc,
+      userMac,
+      canFallbackToUserKey,
+      onError
+    );
+  }
+  return next as T;
 }
 
 export async function decryptSingleCipher(
-  encrypted: Cipher,
+  cipher: Cipher,
   userEnc: Uint8Array,
   userMac: Uint8Array,
   orgKeys?: OrgKeyMap | null,
@@ -37,7 +69,7 @@ export async function decryptSingleCipher(
   // wrapped by it) instead of the user key.
   let baseEnc = userEnc;
   let baseMac = userMac;
-  const orgKey = orgKeys && encrypted.organizationId ? orgKeys[encrypted.organizationId] : null;
+  const orgKey = orgKeys && cipher.organizationId ? orgKeys[cipher.organizationId] : null;
   if (orgKey) {
     try {
       baseEnc = base64ToBytes(orgKey.encB64);
@@ -50,104 +82,143 @@ export async function decryptSingleCipher(
   let itemEnc = baseEnc;
   let itemMac = baseMac;
   let usesItemKey = false;
-  if (encrypted.key) {
+  if (cipher.key) {
     try {
-      const itemKey = await decryptBw(encrypted.key, baseEnc, baseMac);
+      const itemKey = await decryptBw(cipher.key, baseEnc, baseMac);
       if (itemKey.length >= 64) {
         itemEnc = itemKey.slice(0, 32);
         itemMac = itemKey.slice(32, 64);
         usesItemKey = true;
       }
-    } catch { /* keep base key */ }
+    } catch {
+      // Keep user key fallback.
+    }
   }
 
   const canFallbackToUserKey = usesItemKey;
+  let hasDecryptionFailure = false;
+  const onDecryptError = () => { hasDecryptionFailure = true; };
+  const decField = (val: string | null | undefined) =>
+    decryptCipherField(val, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey, onDecryptError);
+  const decObjFields = <T extends Record<string, unknown>>(src: T | null | undefined, flds: readonly string[]) =>
+    decryptCipherObjectFields(src, flds, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey, onDecryptError);
 
-  const decrypted: Cipher = {
-    ...encrypted,
-    decName: await decryptCipherField(encrypted.name, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-    decNotes: await decryptCipherField(encrypted.notes, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
+  const nextCipher: Cipher = {
+    ...cipher,
+    decName: await decField(cipher.name || ''),
+    decNotes: await decField(cipher.notes || ''),
   };
 
-  if (encrypted.login) {
-    decrypted.login = {
-      ...encrypted.login,
-      decUsername: await decryptCipherField(encrypted.login.username, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decPassword: await decryptCipherField(encrypted.login.password, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decTotp: await decryptCipherField(encrypted.login.totp, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      uris: await Promise.all((encrypted.login.uris || []).map(async (u) => ({
-        ...u,
-        decUri: await decryptCipherField(u.uri, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      }))),
+  if (cipher.login) {
+    nextCipher.login = {
+      ...cipher.login,
+      decUsername: await decField(cipher.login.username || ''),
+      decPassword: await decField(cipher.login.password || ''),
+      decTotp: await decField(cipher.login.totp || ''),
+      uris: await Promise.all(
+        (cipher.login.uris || []).map(async (uri) => ({
+          ...uri,
+          decUri: await decField(uri.uri || ''),
+        }))
+      ),
     };
   }
 
-  if (Array.isArray(encrypted.passwordHistory)) {
-    decrypted.passwordHistory = await Promise.all(
-      encrypted.passwordHistory.map(async (entry) => ({
+  if (Array.isArray(cipher.passwordHistory)) {
+    nextCipher.passwordHistory = await Promise.all(
+      cipher.passwordHistory.map(async (entry) => ({
         ...entry,
-        decPassword: await decryptCipherField(entry?.password, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
+        decPassword: await decField(entry?.password || ''),
       }))
     );
   }
 
-  if (encrypted.card) {
-    decrypted.card = {
-      ...encrypted.card,
-      decCardholderName: await decryptCipherField(encrypted.card.cardholderName, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decNumber: await decryptCipherField(encrypted.card.number, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decBrand: await decryptCipherField(encrypted.card.brand, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decExpMonth: await decryptCipherField(encrypted.card.expMonth, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decExpYear: await decryptCipherField(encrypted.card.expYear, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decCode: await decryptCipherField(encrypted.card.code, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
+  if (cipher.card) {
+    nextCipher.card = {
+      ...cipher.card,
+      decCardholderName: await decField(cipher.card.cardholderName || ''),
+      decNumber: await decField(cipher.card.number || ''),
+      decBrand: await decField(cipher.card.brand || ''),
+      decExpMonth: await decField(cipher.card.expMonth || ''),
+      decExpYear: await decField(cipher.card.expYear || ''),
+      decCode: await decField(cipher.card.code || ''),
     };
   }
 
-  if (encrypted.identity) {
-    decrypted.identity = {
-      ...encrypted.identity,
-      decTitle: await decryptCipherField(encrypted.identity.title, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decFirstName: await decryptCipherField(encrypted.identity.firstName, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decMiddleName: await decryptCipherField(encrypted.identity.middleName, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decLastName: await decryptCipherField(encrypted.identity.lastName, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decUsername: await decryptCipherField(encrypted.identity.username, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decCompany: await decryptCipherField(encrypted.identity.company, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decSsn: await decryptCipherField(encrypted.identity.ssn, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decPassportNumber: await decryptCipherField(encrypted.identity.passportNumber, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decLicenseNumber: await decryptCipherField(encrypted.identity.licenseNumber, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decEmail: await decryptCipherField(encrypted.identity.email, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decPhone: await decryptCipherField(encrypted.identity.phone, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decAddress1: await decryptCipherField(encrypted.identity.address1, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decAddress2: await decryptCipherField(encrypted.identity.address2, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decAddress3: await decryptCipherField(encrypted.identity.address3, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decCity: await decryptCipherField(encrypted.identity.city, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decState: await decryptCipherField(encrypted.identity.state, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decPostalCode: await decryptCipherField(encrypted.identity.postalCode, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decCountry: await decryptCipherField(encrypted.identity.country, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
+  if (cipher.identity) {
+    nextCipher.identity = {
+      ...cipher.identity,
+      decTitle: await decField(cipher.identity.title || ''),
+      decFirstName: await decField(cipher.identity.firstName || ''),
+      decMiddleName: await decField(cipher.identity.middleName || ''),
+      decLastName: await decField(cipher.identity.lastName || ''),
+      decUsername: await decField(cipher.identity.username || ''),
+      decCompany: await decField(cipher.identity.company || ''),
+      decSsn: await decField(cipher.identity.ssn || ''),
+      decPassportNumber: await decField(cipher.identity.passportNumber || ''),
+      decLicenseNumber: await decField(cipher.identity.licenseNumber || ''),
+      decEmail: await decField(cipher.identity.email || ''),
+      decPhone: await decField(cipher.identity.phone || ''),
+      decAddress1: await decField(cipher.identity.address1 || ''),
+      decAddress2: await decField(cipher.identity.address2 || ''),
+      decAddress3: await decField(cipher.identity.address3 || ''),
+      decCity: await decField(cipher.identity.city || ''),
+      decState: await decField(cipher.identity.state || ''),
+      decPostalCode: await decField(cipher.identity.postalCode || ''),
+      decCountry: await decField(cipher.identity.country || ''),
     };
   }
 
-  if (encrypted.sshKey) {
-    const fingerprint = encrypted.sshKey.keyFingerprint || encrypted.sshKey.fingerprint || '';
-    decrypted.sshKey = {
-      ...encrypted.sshKey,
-      decPrivateKey: await decryptCipherField(encrypted.sshKey.privateKey, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      decPublicKey: await decryptCipherField(encrypted.sshKey.publicKey, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-      keyFingerprint: fingerprint || null,
-      fingerprint: fingerprint || null,
-      decFingerprint: await decryptCipherField(fingerprint, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
+  if (cipher.sshKey) {
+    const encryptedFingerprint = cipher.sshKey.keyFingerprint || cipher.sshKey.fingerprint || '';
+    nextCipher.sshKey = {
+      ...cipher.sshKey,
+      decPrivateKey: await decField(cipher.sshKey.privateKey || ''),
+      decPublicKey: await decField(cipher.sshKey.publicKey || ''),
+      keyFingerprint: encryptedFingerprint || null,
+      fingerprint: encryptedFingerprint || null,
+      decFingerprint: await decField(encryptedFingerprint),
     };
   }
 
-  if (encrypted.fields) {
-    decrypted.fields = await Promise.all(
-      encrypted.fields.map(async (field) => ({
+  if (cipher.bankAccount) {
+    nextCipher.bankAccount = await decObjFields(
+      cipher.bankAccount,
+      ['bankName', 'nameOnAccount', 'accountType', 'accountNumber', 'routingNumber', 'branchNumber', 'pin', 'swiftCode', 'iban', 'bankContactPhone']
+    );
+  }
+
+  if (cipher.driversLicense) {
+    nextCipher.driversLicense = await decObjFields(
+      cipher.driversLicense,
+      ['firstName', 'middleName', 'lastName', 'dateOfBirth', 'licenseNumber', 'issuingCountry', 'issuingState', 'issueDate', 'expirationDate', 'issuingAuthority', 'licenseClass']
+    );
+  }
+
+  if (cipher.passport) {
+    nextCipher.passport = await decObjFields(
+      cipher.passport,
+      ['surname', 'givenName', 'dateOfBirth', 'sex', 'birthPlace', 'nationality', 'issuingCountry', 'passportNumber', 'passportType', 'nationalIdentificationNumber', 'issuingAuthority', 'issueDate', 'expirationDate']
+    );
+  }
+
+  if (cipher.fields) {
+    nextCipher.fields = await Promise.all(
+      cipher.fields.map(async (field) => ({
         ...field,
-        decName: await decryptCipherField(field.name, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
-        decValue: await decryptCipherField(field.value, itemEnc, itemMac, baseEnc, baseMac, canFallbackToUserKey),
+        decName: await decField(field.name || ''),
+        decValue: await decField(field.value || ''),
       }))
     );
   }
 
-  return decrypted;
+  if (Array.isArray(cipher.attachments)) {
+    nextCipher.attachments = await Promise.all(cipher.attachments.map(async (attachment) => ({
+      ...attachment,
+      decFileName: await decryptCipherField(attachment.fileName, itemEnc, itemMac, userEnc, userMac, canFallbackToUserKey),
+    })));
+  }
+
+  nextCipher.unresolved = hasDecryptionFailure;
+  return nextCipher;
 }

@@ -1149,6 +1149,7 @@ const es: Record<string, string> = {
   "txt_remove_device_failed": "Error al quitar dispositivo",
   "txt_remove_all_devices_failed": "Error al quitar todos los dispositivos",
   "txt_update_item_failed": "Error al actualizar elemento",
+  "txt_item_changed_elsewhere": "Este elemento se modificó en otro cliente. Tus cambios siguen en el formulario. Copia los cambios necesarios, vuelve a abrir el elemento y guárdalo.",
   "txt_update_send_failed": "Error al actualizar envío",
   "txt_update_user_status_failed": "Error al actualizar estado de usuario",
   "txt_use_recovery_code": "Usar código de recuperación",
@@ -1553,6 +1554,8 @@ const es: Record<string, string> = {
   "txt_move_keep_folder": "Mantener la carpeta actual",
   "txt_move_dialog_hint": "Elija una carpeta de destino, una organización o ambos. Solo se aplican las partes seleccionadas.",
   "txt_org_share_move_to_org": "Organización",
+  "txt_create_subfolder": "Crear subcarpeta",
+  "txt_nested_folder_help": "Use / para anidar carpetas, p. ej. Trabajo/Correo. Cree primero la carpeta principal. Cambiar el nombre de una carpeta no cambia el de sus subcarpetas.",
 };
 
 export default es;
