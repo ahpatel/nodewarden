@@ -15,6 +15,8 @@ const owner = '00000000-0000-4000-8000-000000000001';
 const otherOwner = '00000000-0000-4000-8000-000000000002';
 const id = '00000000-0000-4000-8000-000000000003';
 const otherId = '00000000-0000-4000-8000-000000000004';
+const orgCipherId = '00000000-0000-4000-8000-000000000006';
+const orgId = '00000000-0000-4000-8000-000000000007';
 const attachmentId = '00000000-0000-4000-8000-000000000005';
 const revision = '2026-10-04T00:00:00.000Z';
 const enc = new Uint8Array(32).fill(1);
@@ -28,12 +30,14 @@ async function fixture(ctx: TestContext) {
   const sqlite = new DatabaseSync(':memory:');
   ctx.after(async () => { await new Promise((resolve) => setImmediate(resolve)); sqlite.close(); });
   sqlite.exec(`
-    CREATE TABLE ciphers(id TEXT PRIMARY KEY, user_id TEXT, type INTEGER,
+    CREATE TABLE ciphers(id TEXT PRIMARY KEY, user_id TEXT, organization_id TEXT, type INTEGER,
       folder_id TEXT, name TEXT, notes TEXT, favorite INTEGER, data TEXT,
       reprompt INTEGER, key TEXT, created_at TEXT, updated_at TEXT,
       archived_at TEXT, deleted_at TEXT);
     CREATE TABLE attachments(id TEXT PRIMARY KEY, cipher_id TEXT,
       file_name TEXT, size INTEGER, size_name TEXT, key TEXT);
+    CREATE TABLE cipher_user_folders(cipher_id TEXT, user_id TEXT, folder_id TEXT,
+      created_at TEXT, updated_at TEXT, PRIMARY KEY(cipher_id, user_id));
     CREATE TABLE devices(user_id TEXT, push_token TEXT);
   `);
   const db: any = {
@@ -182,9 +186,9 @@ test('concurrent saves from the same revision accept only one, even in the same 
 
 test('a competing deletion cannot be resurrected by a delayed update', async (ctx) => {
   const f = await fixture(ctx);
-  const get = StorageService.prototype.getCipherForUser;
-  ctx.mock.method(StorageService.prototype, 'getCipherForUser', async function (this: StorageService, ...args: [string, string]) {
-    const result = await get.apply(this, args);
+  const getAccessible = StorageService.prototype.getAccessibleCipher;
+  ctx.mock.method(StorageService.prototype, 'getAccessibleCipher', async function (this: StorageService, ...args: [string, string]) {
+    const result = await getAccessible.apply(this, args);
     await f.storage.deleteCipher(id, owner);
     return result;
   });
@@ -206,6 +210,17 @@ test('storage conditional updates cannot change another owner or recreate missin
   await f.storage.deleteCipher(id, owner);
   assert.equal(await f.storage.updateCipherIfUnchanged(f.base, revision), false);
   assert.equal(await f.storage.getCipher(id), null);
+});
+
+test('storage conditional updates accept organization ciphers with no personal owner', async (ctx) => {
+  const f = await fixture(ctx);
+  const orgCipher = { ...f.base, id: orgCipherId, userId: null, organizationId: orgId };
+  await f.storage.saveCipher(orgCipher);
+  const edited = { ...orgCipher, name: await encrypt('Edited in org'), folderId: 'personal-folder', updatedAt: '2026-10-04T00:00:00.001Z' };
+  assert.equal(await f.storage.updateCipherIfUnchanged(edited, revision), true);
+  const saved = await f.storage.getCipher(orgCipherId);
+  assert.equal(saved?.updatedAt, '2026-10-04T00:00:00.001Z');
+  assert.equal(saved?.folderId, null, 'org row never stores the acting user personal folder');
 });
 
 test('Web editing preserves linked IDs and field metadata through reorder, removal, encryption, storage and response', async (ctx) => {

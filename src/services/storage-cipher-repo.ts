@@ -176,17 +176,22 @@ export async function saveCipher(db: D1Database, safeBind: SafeBind, cipher: Cip
 
 // A single conditional UPDATE prevents a competing save or deletion between
 // the handler's read and write from being overwritten (or resurrected).
+// `user_id IS ?` (not `=`) so organization ciphers, whose row has no personal
+// owner, still match.
 export async function updateCipherIfUnchanged(
   db: D1Database,
   safeBind: SafeBind,
   cipher: Cipher,
   expectedUpdatedAt: string
 ): Promise<boolean> {
-  const folderId = normalizeOptionalId(cipher.folderId);
+  // Org rows never persist a personal folder id: shared-item filing is
+  // per-user (cipher_user_folders) and the in-memory folderId may carry the
+  // acting user's overlaid assignment. Mirrors saveCipher's guard.
+  const folderId = cipher.organizationId ? null : normalizeOptionalId(cipher.folderId);
   const result = await safeBind(
     db.prepare(
       'UPDATE ciphers SET type=?, folder_id=?, name=?, notes=?, favorite=?, data=?, reprompt=?, key=?, updated_at=?, archived_at=?, deleted_at=? ' +
-      'WHERE id=? AND user_id=? AND updated_at=?'
+      'WHERE id=? AND user_id IS ? AND updated_at=?'
     ),
     Number(cipher.type) || 1, folderId, cipher.name, cipher.notes, cipher.favorite ? 1 : 0,
     buildCipherData(cipher, folderId), cipher.reprompt ?? 0, cipher.key, cipher.updatedAt,
@@ -568,8 +573,9 @@ export async function listAccessibleCiphersByIds(
   if (!ids.length) return [];
   const out: AccessibleCipher[] = [];
   const chunkSize = sqlChunkSize(1);
-  for (let i = 0; i < ids.length; i += chunkSize) {
-    const chunk = ids.slice(i, i + chunkSize);
+  const uniqueIds = Array.from(new Set(ids.map((id) => String(id || '').trim()).filter(Boolean)));
+  for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+    const chunk = uniqueIds.slice(i, i + chunkSize);
     const results = await Promise.all(chunk.map((id) => getAccessibleCipher(db, id, userId)));
     for (const result of results) {
       if (result) out.push(result);
