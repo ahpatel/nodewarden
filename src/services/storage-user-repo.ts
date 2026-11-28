@@ -34,7 +34,6 @@ function mapUserRow(row: any): User {
     yubikeyKey5: row.yubikey_key5 ?? null,
     yubikeyNfc: !!row.yubikey_nfc,
     apiKey: row.api_key ?? null,
-    userKeyId: row.user_key_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

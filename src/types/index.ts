@@ -67,8 +67,6 @@ export interface User {
   yubikeyKey5: string | null;
   yubikeyNfc: boolean;
   apiKey: string | null;
-  // Client-reported id of the current user key (32 lowercase hex chars); metadata only.
-  userKeyId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
